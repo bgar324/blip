@@ -1,61 +1,188 @@
 name: Spotlight UI benchmark
-on: push
+on:
+  push:
+    branches: [benchmark/spotlight-ui]
 permissions:
   contents: read
 jobs:
   benchmark:
-    runs-on: macos-15
-    timeout-minutes: 8
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-26]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 6
     steps:
       - name: Fetch published arm64 release
         run: |
+          test "$(uname -m)" = arm64
+          mkdir -p "$RUNNER_TEMP/results"
+          sw_vers | tee "$RUNNER_TEMP/results/environment.txt"
+          printf 'Architecture: '; uname -m
           curl -fsSL https://github.com/bgar324/blip/releases/download/v1.0.0/blip-macOS-arm64.zip -o "$RUNNER_TEMP/blip.zip"
           ditto -x -k "$RUNNER_TEMP/blip.zip" "$RUNNER_TEMP"
           codesign --verify --strict "$RUNNER_TEMP/blip.app"
-      - name: Probe real macOS GUI
+          test -d '/Applications/Google Chrome.app'
+          test -d /Applications/Firefox.app
+          "$RUNNER_TEMP/blip.app/Contents/MacOS/blip" > "$RUNNER_TEMP/results/blip.log" 2>&1 &
+          echo "BLIP_PID=$!" >> "$GITHUB_ENV"
+          echo "RESULT_DIR=$RUNNER_TEMP/results" >> "$GITHUB_ENV"
+      - name: Benchmark the real windows
         run: |
-          sw_vers; uname -m; ls -1 /Applications; mdutil -s /
-          cat > "$RUNNER_TEMP/probe.swift" <<'SWIFT'
+          cat > "$RUNNER_TEMP/compare.swift" <<'SWIFT'
           import AppKit
           import ApplicationServices
-          func snapshot(_ label: String) {
-              print("=== \(label)")
-              for app in NSWorkspace.shared.runningApplications where app.localizedName?.lowercased().contains("spotlight") == true || app.bundleIdentifier == "app.blip.launcher" {
-                  print("process", app.processIdentifier, app.bundleIdentifier ?? "none")
-                  let ax = AXUIElementCreateApplication(app.processIdentifier)
-                  func tree(_ e: AXUIElement, _ depth: Int) {
-                      guard depth < 7 else { return }
-                      func get(_ key: String) -> AnyObject? {
-                          var value: CFTypeRef?
-                          AXUIElementCopyAttributeValue(e, key as CFString, &value)
-                          return value
-                      }
-                      let attrs = ["AXRole", "AXTitle", "AXDescription", "AXValue"].compactMap { get($0) as? String }
-                      print(String(repeating: " ", count: depth) + attrs.joined(separator: " | "))
-                      for child in (get("AXChildren") as? [AXUIElement] ?? []).prefix(20) { tree(child, depth + 1) }
-                  }
-                  tree(ax, 0)
-              }
-              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
-              for win in windows.prefix(18) { print(win["kCGWindowOwnerName"] ?? "-", win["kCGWindowLayer"] ?? "-", win["kCGWindowBounds"] ?? "-") }
+
+          struct LauncherProbe {
+              let name: String
+              let pid: pid_t
+              let modifiers: CGEventFlags
+              var ax: AXUIElement { AXUIElementCreateApplication(pid) }
           }
-          print("AX trusted", AXIsProcessTrusted(), "can post keys", CGPreflightPostEventAccess(), "screen capture", CGPreflightScreenCaptureAccess())
-          snapshot("before")
-          let script = NSAppleScript(source: "tell application \"System Events\" to key code 49 using command down")!
-          var error: NSDictionary?
-          script.executeAndReturnError(&error)
-          print("key error", error as Any)
-          Thread.sleep(forTimeInterval: 0.7)
-          snapshot("Spotlight open")
-          NSAppleScript(source: "tell application \"System Events\" to keystroke \"chrom\"")!.executeAndReturnError(&error)
-          Thread.sleep(forTimeInterval: 0.7)
-          snapshot("Spotlight query")
+          struct Query {
+              let input: String
+              let label: String
+              let keys: [CGKeyCode]
+          }
+          let queries = [Query(input: "chrom", label: "Google Chrome", keys: [8, 4, 15, 31, 46]),
+                         Query(input: "firef", label: "Firefox", keys: [3, 34, 15, 14, 3])]
+          let clock = { DispatchTime.now().uptimeNanoseconds }
+          let pause: (Int) -> Void = { usleep(useconds_t($0 * 1000)) }
+          let resultDir = ProcessInfo.processInfo.environment["RESULT_DIR"]!
+          let blipPID = pid_t(ProcessInfo.processInfo.environment["BLIP_PID"]!)!
+          func fail(_ reason: String) -> Never {
+              FileHandle.standardError.write(Data("FAIL: \(reason)\n".utf8))
+              exit(1)
+          }
+          func attribute(_ e: AXUIElement, _ key: String) -> CFTypeRef? {
+              var value: CFTypeRef?
+              return AXUIElementCopyAttributeValue(e, key as CFString, &value) == .success ? value : nil
+          }
+          func find(_ node: AXUIElement, depth: Int = 11, _ predicate: (AXUIElement) -> Bool) -> AXUIElement? {
+              if predicate(node) { return node }
+              guard depth > 0 else { return nil }
+              for child in (attribute(node, "AXChildren") as? [AXUIElement] ?? []).prefix(32) {
+                  if let hit = find(child, depth: depth - 1, predicate) { return hit }
+              }
+              return nil
+          }
+          func searchWindow(_ probe: LauncherProbe) -> AXUIElement? {
+              let windows = attribute(probe.ax, "AXWindows") as? [AXUIElement] ?? []
+              return windows.first { find($0) { (attribute($0, "AXRole") as? String) == "AXTextField" } != nil }
+          }
+          func onScreen(_ probe: LauncherProbe) -> Bool {
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+              return windows.contains {
+                  $0["kCGWindowOwnerPID"] as? pid_t == probe.pid && ($0["kCGWindowAlpha"] as? Double ?? 0) > 0 &&
+                    ($0["kCGWindowBounds"] as? [String: Double])?["Width"] ?? 0 > 250 &&
+                    ($0["kCGWindowBounds"] as? [String: Double])?["Height"] ?? 0 > 35
+              }
+          }
+          func windowPresent(_ probe: LauncherProbe) -> Bool { searchWindow(probe) != nil && onScreen(probe) }
+          func labels(_ window: AXUIElement, matching target: String) -> Bool {
+              find(window) {
+                  guard attribute($0, "AXRole") as? String == "AXStaticText" else { return false }
+                  return attribute($0, "AXValue") as? String == target || attribute($0, "AXTitle") as? String == target
+              } != nil
+          }
+          func post(_ code: CGKeyCode, flags: CGEventFlags = []) {
+              for down in [true, false] {
+                  let event = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: down)!
+                  event.flags = flags
+                  event.post(tap: .cghidEventTap)
+              }
+          }
+          @discardableResult func until(_ label: String, from start: UInt64 = DispatchTime.now().uptimeNanoseconds,
+                                       _ ready: () -> Bool) -> Double {
+              while clock() - start < 3_000_000_000 {
+                  if ready() { return Double(clock() - start) / 1_000_000 }
+                  pause(2)
+              }
+              fail("Timed out: \(label)")
+          }
+          guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else { fail("Hosted VM does not grant UI automation") }
+          let spotlightPID = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Spotlight").first?.processIdentifier
+          guard let spotlightPID else { fail("Spotlight process is not running") }
+          var blipLog = ""
+          until("blip shortcut registration") {
+              blipLog = (try? String(contentsOfFile: resultDir + "/blip.log", encoding: .utf8)) ?? ""
+              return blipLog.contains("Blip shortcut:")
+          }
+          guard blipLog.contains("⌥Space") else { fail("Expected Spotlight to keep Command-Space and blip to register Option-Space. \(blipLog)") }
+          let spotlight = LauncherProbe(name: "Spotlight", pid: spotlightPID, modifiers: .maskCommand)
+          let blip = LauncherProbe(name: "blip", pid: blipPID, modifiers: .maskAlternate)
+          AXUIElementSetMessagingTimeout(spotlight.ax, 0.2)
+          AXUIElementSetMessagingTimeout(blip.ax, 0.2)
+          var sawIndexing = false
+          func trial(_ probe: LauncherProbe, _ query: Query) -> (Double, Double) {
+              guard !windowPresent(probe) else { fail("\(probe.name) already open") }
+              let opened = clock()
+              post(49, flags: probe.modifiers)
+              let show = until("\(probe.name) search field on screen", from: opened) { windowPresent(probe) }
+              pause(250)
+              post(0, flags: .maskCommand)
+              post(51)
+              pause(120)
+              guard let baseline = searchWindow(probe), !labels(baseline, matching: query.label) else {
+                  fail("\(probe.name) already shows \(query.label) before typing")
+              }
+              let typed = clock()
+              for code in query.keys { post(code) }
+              let result = until("\(probe.name) result \(query.label)", from: typed) {
+                  guard let w = searchWindow(probe) else { return false }
+                  return labels(w, matching: query.label)
+              }
+              if probe.name == "Spotlight", let w = searchWindow(probe) {
+                  sawIndexing = sawIndexing || labels(w, matching: "Indexing…") || labels(w, matching: "Indexing...")
+              }
+              post(53)
+              until("\(probe.name) dismiss") { !windowPresent(probe) }
+              pause(150)
+              return (show, result)
+          }
+          print("Warm-ups: two per launcher, one per query")
+          for query in queries { _ = trial(spotlight, query); _ = trial(blip, query) }
+          sawIndexing = false
+          var csv = "pair,launcher,query,target,open_ms,result_ms\n"
+          for i in 0..<24 {
+              let query = queries[(i / 2) % queries.count]
+              for probe in (i.isMultiple(of: 2) ? [spotlight, blip] : [blip, spotlight]) {
+                  let (open, result) = trial(probe, query)
+                  csv += String(format: "%d,%@,%@,%@,%.3f,%.3f\n", i + 1, probe.name, query.input, query.label, open, result)
+                  try csv.write(toFile: resultDir + "/samples.csv", atomically: true, encoding: .utf8)
+              }
+          }
+          print("Spotlight reported indexing during samples: \(sawIndexing)")
+          try String(sawIndexing).write(toFile: resultDir + "/spotlight-indexing.txt", atomically: true, encoding: .utf8)
           SWIFT
-          xcrun swiftc -O "$RUNNER_TEMP/probe.swift" -o "$RUNNER_TEMP/probe"
-          "$RUNNER_TEMP/probe"
-          screencapture -x "$RUNNER_TEMP/spotlight.png"
+          xcrun swiftc -O "$RUNNER_TEMP/compare.swift" -o "$RUNNER_TEMP/compare"
+          "$RUNNER_TEMP/compare"
+      - name: Summarize paired timings
+        run: |
+          python3 - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY" "$RESULT_DIR/summary.md"
+          import csv, math, os, statistics
+          from pathlib import Path
+          root = Path(os.environ['RESULT_DIR'])
+          rows = list(csv.DictReader((root / 'samples.csv').open()))
+          assert len(rows) == 48
+          print('### blip 1.0 vs Spotlight')
+          print((root / 'environment.txt').read_text().replace('\n', '  \n'))
+          print('24 paired warm trials (12 `chrom` → Google Chrome; 12 `firef` → Firefox). Order alternates. Timings are keyboard dispatch to on-screen window + accessible search field, or to exact result label in the accessibility tree. Not pixel-paint or app-launch timing. Spotlight retains ⌘Space; blip uses ⌥Space.\n')
+          print('| Milestone | blip p50 | Spotlight p50 | blip p95 | Spotlight p95 | Median paired difference (Spotlight − blip) |')
+          print('|---|---:|---:|---:|---:|---:|')
+          for column, label in [('open_ms','Open search'), ('result_ms','Find app')]:
+              by_app = {app: [float(r[column]) for r in rows if r['launcher'] == app] for app in ('blip', 'Spotlight')}
+              a,b = by_app.values()
+              p95 = lambda x: sorted(x)[math.ceil(.95*len(x))-1]
+              diff = statistics.median(y-x for x,y in zip(a,b))
+              print(f'| {label} | {statistics.median(a):.1f} ms | {statistics.median(b):.1f} ms | {p95(a):.1f} ms | {p95(b):.1f} ms | {diff:+.1f} ms |')
+          print(f'\nSpotlight showed an indexing indicator during measured trials: {(root / "spotlight-indexing.txt").read_text()}.')
+          PY
+      - name: Capture diagnostic screenshot on failure
+        if: failure()
+        run: screencapture -x "$RUNNER_TEMP/results/failure.png"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: spotlight-probe
-          path: ${{ runner.temp }}/spotlight.png
+          name: timings-${{ matrix.os }}
+          path: ${{ runner.temp }}/results/
