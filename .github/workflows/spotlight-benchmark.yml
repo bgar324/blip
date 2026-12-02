@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, macos-26]
+        os: [macos-26]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 6
     steps:
@@ -153,6 +153,20 @@ jobs:
               pause(150)
               return (show, result)
           }
+          let settleStart = clock()
+          var indexingStatus = "not checked"
+          for attempt in 1...24 {
+              sawIndexing = false
+              _ = trial(spotlight, queries[0])
+              indexingStatus = sawIndexing ? "indexing" : "no indexing indicator"
+              print("Spotlight readiness check \(attempt): \(indexingStatus)")
+              if !sawIndexing { break }
+              if attempt < 24 { pause(4500) }
+          }
+          let waited = Double(clock() - settleStart) / 1_000_000_000
+          let readiness = String(format: "Before timing: %@ after %.0f seconds of checking.", indexingStatus, waited)
+          try readiness.write(toFile: resultDir + "/readiness.txt", atomically: true, encoding: .utf8)
+          print(readiness)
           print("Warm-ups: two per launcher, one per query")
           for query in queries { _ = trial(spotlight, query); _ = trial(blip, query) }
           sawIndexing = false
@@ -179,6 +193,7 @@ jobs:
           rows = list(csv.DictReader((root / 'samples.csv').open()))
           assert len(rows) == 48
           print('### blip 1.0 vs Spotlight')
+          print((root / 'readiness.txt').read_text() + '\n')
           print((root / 'environment.txt').read_text().replace('\n', '  \n'))
           print('24 paired warm trials (12 `chrom` → Google Chrome; 12 `firef` → Firefox). Order alternates. Timings are keyboard dispatch to on-screen window + accessible search field, or to exact result label in the accessibility tree. Not pixel-paint or app-launch timing. Spotlight retains ⌘Space; blip uses ⌥Space.\n')
           print('| Milestone | blip p50 | Spotlight p50 | blip p95 | Spotlight p95 | Median paired difference (Spotlight − blip) |')
