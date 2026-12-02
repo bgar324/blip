@@ -1,0 +1,247 @@
+import AppKit
+
+private final class QuitProbe: NSObject, NSApplicationDelegate {
+    var requested = false
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        requested = true
+        return .terminateCancel
+    }
+}
+
+private func require(_ condition: @autoclosure () -> Bool, _ message: String) {
+    guard condition() else {
+        FileHandle.standardError.write(Data("FAIL: \(message)\n".utf8))
+        exit(1)
+    }
+}
+
+private func spin(until ready: () -> Bool) -> Bool {
+    let deadline = Date(timeIntervalSinceNow: 4)
+    while !ready() && Date() < deadline {
+        if let event = NSApp.nextEvent(matching: .any, until: Date(timeIntervalSinceNow: 0.01), inMode: .default, dequeue: true) {
+            NSApp.sendEvent(event)
+        }
+    }
+    return ready()
+}
+
+private func find<T: NSView>(_ type: T.Type, in view: NSView) -> T? {
+    if let match = view as? T { return match }
+    for child in view.subviews {
+        if let match = find(type, in: child) { return match }
+    }
+    return nil
+}
+
+private func key(_ characters: String, code: UInt16, window: NSWindow, modifiers: NSEvent.ModifierFlags = []) {
+    guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+                                      windowNumber: window.windowNumber, context: nil, characters: characters,
+                                      charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code) else {
+        fatalError("Could not construct key event")
+    }
+    NSApp.sendEvent(event)
+}
+
+private func screenshot(_ window: NSWindow, at url: URL) throws {
+    let view = window.contentView!
+    view.layoutSubtreeIfNeeded()
+    window.display()
+    let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds)!
+    view.cacheDisplay(in: view.bounds, to: bitmap)
+    try bitmap.representation(using: .png, properties: [:])!.write(to: url)
+}
+
+private func fixture(_ name: String, in folder: URL, marker: URL) throws -> URL {
+    let app = folder.appendingPathComponent(name + ".app")
+    let macOS = app.appendingPathComponent("Contents/MacOS")
+    try FileManager.default.createDirectory(at: macOS, withIntermediateDirectories: true)
+    let plist: [String: Any] = [
+        "CFBundleExecutable": "Fixture", "CFBundleName": name, "CFBundlePackageType": "APPL",
+        "CFBundleIdentifier": "app.blip.smoke." + name.filter { $0.isLetter }.lowercased(), "LSUIElement": true
+    ]
+    try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        .write(to: app.appendingPathComponent("Contents/Info.plist"))
+    let executable = macOS.appendingPathComponent("Fixture")
+    let escapedPath = marker.path.replacingOccurrences(of: "'", with: "'\\''")
+    try "#!/bin/sh\nprintf '%s' '\(name)' > '\(escapedPath)'\n".write(to: executable, atomically: false, encoding: .utf8)
+    try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: executable.path)
+    return app
+}
+
+func runSmoke() {
+    do {
+        let stage = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
+        let output = URL(fileURLWithPath: CommandLine.arguments[2], isDirectory: true)
+        let folder = stage.appendingPathComponent("fixture-apps", isDirectory: true)
+        let nested = folder.appendingPathComponent("Tools", isDirectory: true)
+        let marker = stage.appendingPathComponent("selected-app")
+        let fm = FileManager.default
+        let app = NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        app.finishLaunching()
+        let launcher = Launcher()
+        var catalog: [InstalledApp]?
+        let index = AppIndex(writableRoots: [folder]) {
+            catalog = $0
+            launcher.update($0)
+        }
+        require(spin { catalog?.isEmpty == true }, "Initial nonexistent Applications folder did not index")
+        _ = try fixture("Excluded Utility", in: folder.appendingPathComponent("Utilities"), marker: marker)
+        let ghostty = try fixture("Ghostty", in: folder, marker: marker)
+        _ = try fixture("GitHub Desktop", in: nested, marker: marker)
+        require(spin { catalog?.count == 2 }, "Expected both apps outside Utilities and no apps inside it")
+
+        launcher.show()
+        let window = app.windows.first { $0.title == "blip" && $0.isVisible }!
+        let content = window.contentView!
+        let table = find(NSTableView.self, in: content)!
+        require(window.isKeyWindow && window.firstResponder is NSTextView, "Pill did not focus its editor")
+        let collapsed = window.frame
+        require(collapsed.height == 50 && collapsed.width <= 520, "Empty launcher should fit the compact pill")
+        try screenshot(window, at: output.appendingPathComponent("Blip-pill.png"))
+
+        key("x", code: 7, window: window)
+        key("a", code: 0, window: window, modifiers: .command)
+        key("g", code: 5, window: window)
+        key("h", code: 4, window: window)
+        require(table.numberOfRows == 2 && table.selectedRow == 0, "Prefix and fuzzy matches not both visible")
+        require(window.frame.maxY == collapsed.maxY && window.frame.width == collapsed.width &&
+                window.frame.height > collapsed.height, "Results should expand downward without shifting or widening the search bar")
+        func selectedName() -> String? {
+            (table.view(atColumn: 0, row: table.selectedRow, makeIfNecessary: true) as? NSTableCellView)?.textField?.stringValue
+        }
+        require(selectedName() == "Ghostty", "Prefix should outrank fuzzy match")
+        try screenshot(window, at: output.appendingPathComponent("Blip-results.png"))
+        key("\u{f701}", code: 125, window: window)
+        require(selectedName() == "GitHub Desktop", "Down did not select second app")
+        key("\u{f700}", code: 126, window: window)
+        require(selectedName() == "Ghostty", "Up did not reselect first app")
+        key("\u{1b}", code: 53, window: window)
+        require(!window.isVisible, "Escape did not dismiss")
+        launcher.toggle()
+        require(window.isVisible && window.frame.height == collapsed.height, "Reopen did not reset to just the pill")
+        launcher.toggle()
+        require(!window.isVisible, "Second toggle did not dismiss")
+
+        _ = try fixture("Git Helper", in: nested, marker: marker)
+        try fm.removeItem(at: ghostty)
+        require(spin { catalog?.map(\.name) == ["Git Helper", "GitHub Desktop"] }, "Nested install or removal did not refresh")
+        launcher.show()
+        key("x", code: 7, window: window)
+        require(table.numberOfRows == 0, "Unmatched query should not show an app")
+        key("\r", code: 36, window: window)
+        require(window.isVisible, "Return on an unmatched query must not dismiss")
+        key("\u{1b}", code: 53, window: window)
+        launcher.show()
+        for (character, code) in [("g", UInt16(5)), ("t", 17), ("d", 2)] {
+            key(character, code: code, window: window)
+        }
+        require(table.numberOfRows == 1 && selectedName() == "GitHub Desktop", "Noncontiguous fuzzy query must find GitHub Desktop")
+        key("\r", code: 36, window: window)
+        require(!window.isVisible, "Return did not dismiss")
+        require(spin { (try? String(contentsOf: marker, encoding: .utf8)) == "GitHub Desktop" }, "Selected app did not execute")
+        print("PASS: native pill, fuzzy ranking, arrow selection, Escape, Return launched the selected app, live nested installs and removals")
+        withExtendedLifetime(index) {}
+
+        var realCatalog: [InstalledApp]?
+        let realIndex = AppIndex { realCatalog = $0 }
+        require(spin { realCatalog != nil }, "Could not index installed apps")
+        let installed = realCatalog!
+        let queries = ["a", "gh", "chr", "gtd", "safari", "zzzz"].map(InstalledApp.searchKey)
+        var hits = 0
+        var elapsed: [Double] = []
+        for i in 0..<180 {
+            let query = queries[i % queries.count]
+            let start = DispatchTime.now().uptimeNanoseconds
+            for candidate in installed where candidate.rank(query) != nil { hits += 1 }
+            elapsed.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000)
+        }
+        elapsed.sort()
+        print(String(format: "App ranking: %d installed apps, %.1f μs p95 per query (%d total matches)", installed.count, elapsed[170], hits))
+        withExtendedLifetime(realIndex) {}
+
+        launcher.update(installed)
+        launcher.show()
+        key("g", code: 5, window: window)
+        key("h", code: 4, window: window)
+        if table.numberOfRows > 0 { try screenshot(window, at: output.appendingPathComponent("Blip-results.png")) }
+        key("\u{1b}", code: 53, window: window)
+
+        let package = stage.appendingPathComponent("extracted/blip.app")
+        let bundleID = Bundle(url: package)!.bundleIdentifier!
+        let alreadyRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty
+        if alreadyRunning {
+            print("Skipped global shortcut: another Blip instance is running")
+        } else {
+            let shortcut = GlobalShortcut { launcher.toggle() }
+            if let binding = shortcut.binding {
+                print("PASS: macOS registered \(binding)")
+                if CGPreflightPostEventAccess() {
+                    func pressShortcut() {
+                        for down in [true, false] {
+                            let event = CGEvent(keyboardEventSource: nil, virtualKey: 49, keyDown: down)!
+                            event.flags = binding == "⌘Space" ? .maskCommand : .maskAlternate
+                            event.post(tap: .cghidEventTap)
+                        }
+                    }
+                    pressShortcut()
+                    require(spin { window.isVisible }, "Global hotkey did not show the panel")
+                    pressShortcut()
+                    require(spin { !window.isVisible }, "Global hotkey did not hide the panel")
+                    print("PASS: system shortcut toggled the panel twice")
+                } else {
+                    print("Manual check: macOS has not granted synthetic global key posting")
+                }
+            } else {
+                print("Manual check: both hotkeys are occupied")
+            }
+            withExtendedLifetime(shortcut) {}
+        }
+
+        var signingError: Error?
+        var extracted: NSRunningApplication?
+        let launch = NSWorkspace.OpenConfiguration()
+        launch.activates = false
+        launch.createsNewApplicationInstance = true
+        NSWorkspace.shared.openApplication(at: package, configuration: launch) { app, error in
+            DispatchQueue.main.async { extracted = app; signingError = error }
+        }
+        require(spin { extracted?.isFinishedLaunching == true || signingError != nil }, "Extracted package did not start")
+        require(extracted != nil, "Extracted package could not launch: \(String(describing: signingError))")
+        let packagedApp = extracted!
+        defer { packagedApp.terminate() }
+        func packageHasWindow() -> Bool {
+            let windows = CGWindowListCopyWindowInfo(.optionOnScreenOnly, kCGNullWindowID) as? [[String: Any]]
+            return windows?.contains { $0[kCGWindowOwnerPID as String] as? pid_t == packagedApp.processIdentifier } == true
+        }
+        let startedSilently = !packageHasWindow()
+        if startedSilently && !alreadyRunning {
+            NSWorkspace.shared.openApplication(at: package, configuration: .init()) { _, _ in }
+            let reopened = spin(until: packageHasWindow)
+            if !reopened { packagedApp.terminate() }
+            require(reopened, "Reopening the packaged app did not show its panel")
+            print("PASS: extracted package reopened to the search panel")
+        } else if alreadyRunning {
+            print("Skipped reopen: Launch Services may route it to an existing Blip instance")
+        }
+        if !startedSilently { packagedApp.terminate() }
+        require(startedSilently, "Packaged launcher should start with no visible window")
+        print("PASS: signed app extracted from ZIP started silently")
+
+        let probe = QuitProbe()
+        app.delegate = probe
+        launcher.show()
+        for (character, code) in [("q", UInt16(12)), ("u", 32), ("i", 34), ("t", 17),
+                                  (" ", 49), ("b", 11), ("l", 37), ("i", 34), ("p", 35)] {
+            key(character, code: code, window: window)
+        }
+        require(!probe.requested && window.isVisible, "Typing Quit Blip must not quit before Return")
+        key("\r", code: 36, window: window)
+        require(probe.requested, "Quit Blip followed by Return did not request termination")
+        print("PASS: Quit Blip requests termination only after Return")
+    } catch {
+        FileHandle.standardError.write(Data("FAIL: \(error)\n".utf8))
+        exit(1)
+    }
+}
