@@ -1,5 +1,7 @@
 # blip
 
+<img src="blip.png" alt="blip app icon" width="128" height="128">
+
 blip is a macOS launcher for installed apps. It has one search field and a list of matches.
 
 ## Try it
