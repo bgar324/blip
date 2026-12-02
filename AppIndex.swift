@@ -37,16 +37,20 @@ struct InstalledApp {
 final class AppIndex {
     private let queue = DispatchQueue(label: "app.blip.index", qos: .userInitiated)
     private let writableRoots: [URL]
+    private let systemRoots: [URL]
     private let update: ([InstalledApp]) -> Void
     private var watches: [URL: DispatchSourceFileSystemObject] = [:]
     private var cached: [URL: (identity: NSObject?, app: InstalledApp)] = [:]
     private var refreshPending = false
 
     init(
-        writableRoots: [URL] = [URL(fileURLWithPath: "/Applications", isDirectory: true)],
+        writableRoots: [URL] = [URL(fileURLWithPath: "/Applications", isDirectory: true),
+            FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications", isDirectory: true)],
+        systemRoots: [URL] = [URL(fileURLWithPath: "/System/Applications", isDirectory: true)],
         update: @escaping ([InstalledApp]) -> Void
     ) {
         self.writableRoots = writableRoots
+        self.systemRoots = systemRoots
         self.update = update
         queue.async { self.scan() }
     }
@@ -63,10 +67,10 @@ final class AppIndex {
         var catalog: [InstalledApp] = []
         let ownPath = Bundle.main.bundleURL.standardizedFileURL.path
 
-        func visit(_ folder: URL) {
-            if watchDirectory(folder) {
+        func visit(_ folder: URL, watch: Bool) {
+            if watch && watchDirectory(folder) {
                 watched.insert(folder)
-            } else if writableRoots.contains(folder) {
+            } else if watch && writableRoots.contains(folder) {
                 let parent = folder.deletingLastPathComponent()
                 if watchDirectory(parent) { watched.insert(parent) }
                 if watchDirectory(folder) { watched.insert(folder) }
@@ -93,14 +97,14 @@ final class AppIndex {
                         cached[target] = (identity, app)
                         catalog.append(app)
                     }
-                } else if info.isDirectory == true, info.isPackage != true, info.isSymbolicLink != true,
-                          url.lastPathComponent.caseInsensitiveCompare("Utilities") != .orderedSame {
-                    visit(url)
+                } else if info.isDirectory == true, info.isPackage != true, info.isSymbolicLink != true {
+                    visit(url, watch: watch)
                 }
             }
         }
 
-        for root in writableRoots { visit(root) }
+        for root in writableRoots { visit(root, watch: true) }
+        for root in systemRoots { visit(root, watch: false) }
         for url in watches.keys where !watched.contains(url) { watches.removeValue(forKey: url)?.cancel() }
         for url in cached.keys where !seen.contains(url) { cached.removeValue(forKey: url) }
         catalog.sort {

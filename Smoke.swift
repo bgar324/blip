@@ -82,15 +82,15 @@ func runSmoke() {
         app.finishLaunching()
         let launcher = Launcher()
         var catalog: [InstalledApp]?
-        let index = AppIndex(writableRoots: [folder]) {
+        let index = AppIndex(writableRoots: [folder], systemRoots: []) {
             catalog = $0
             launcher.update($0)
         }
         require(spin { catalog?.isEmpty == true }, "Initial nonexistent Applications folder did not index")
-        _ = try fixture("Excluded Utility", in: folder.appendingPathComponent("Utilities"), marker: marker)
+        _ = try fixture("Demo Utility", in: folder.appendingPathComponent("Utilities"), marker: marker)
         let ghostty = try fixture("Ghostty", in: folder, marker: marker)
         _ = try fixture("GitHub Desktop", in: nested, marker: marker)
-        require(spin { catalog?.count == 2 }, "Expected both apps outside Utilities and no apps inside it")
+        require(spin { catalog?.count == 3 }, "Expected all three apps, including the app in Utilities")
 
         launcher.show()
         let window = app.windows.first { $0.title == "blip" && $0.isVisible }!
@@ -126,7 +126,7 @@ func runSmoke() {
 
         _ = try fixture("Git Helper", in: nested, marker: marker)
         try fm.removeItem(at: ghostty)
-        require(spin { catalog?.map(\.name) == ["Git Helper", "GitHub Desktop"] }, "Nested install or removal did not refresh")
+        require(spin { catalog?.map(\.name) == ["Demo Utility", "Git Helper", "GitHub Desktop"] }, "Nested install or removal did not refresh")
         launcher.show()
         key("x", code: 7, window: window)
         require(table.numberOfRows == 0, "Unmatched query should not show an app")
