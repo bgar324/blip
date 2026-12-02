@@ -148,7 +148,7 @@ jobs:
               if probe.name == "Spotlight", let w = searchWindow(probe) {
                   sawIndexing = sawIndexing || labels(w, matching: "Indexing…") || labels(w, matching: "Indexing...")
               }
-              post(53)
+              post(49, flags: probe.modifiers)
               until("\(probe.name) dismiss") { !windowPresent(probe) }
               pause(150)
               return (show, result)
