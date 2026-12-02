@@ -1,0 +1,61 @@
+name: Spotlight UI benchmark
+on: push
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: macos-15
+    timeout-minutes: 8
+    steps:
+      - name: Fetch published arm64 release
+        run: |
+          curl -fsSL https://github.com/bgar324/blip/releases/download/v1.0.0/blip-macOS-arm64.zip -o "$RUNNER_TEMP/blip.zip"
+          ditto -x -k "$RUNNER_TEMP/blip.zip" "$RUNNER_TEMP"
+          codesign --verify --strict "$RUNNER_TEMP/blip.app"
+      - name: Probe real macOS GUI
+        run: |
+          sw_vers; uname -m; ls -1 /Applications; mdutil -s /
+          cat > "$RUNNER_TEMP/probe.swift" <<'SWIFT'
+          import AppKit
+          import ApplicationServices
+          func snapshot(_ label: String) {
+              print("=== \(label)")
+              for app in NSWorkspace.shared.runningApplications where app.localizedName?.lowercased().contains("spotlight") == true || app.bundleIdentifier == "app.blip.launcher" {
+                  print("process", app.processIdentifier, app.bundleIdentifier ?? "none")
+                  let ax = AXUIElementCreateApplication(app.processIdentifier)
+                  func tree(_ e: AXUIElement, _ depth: Int) {
+                      guard depth < 7 else { return }
+                      func get(_ key: String) -> AnyObject? {
+                          var value: CFTypeRef?
+                          AXUIElementCopyAttributeValue(e, key as CFString, &value)
+                          return value
+                      }
+                      let attrs = ["AXRole", "AXTitle", "AXDescription", "AXValue"].compactMap { get($0) as? String }
+                      print(String(repeating: " ", count: depth) + attrs.joined(separator: " | "))
+                      for child in (get("AXChildren") as? [AXUIElement] ?? []).prefix(20) { tree(child, depth + 1) }
+                  }
+                  tree(ax, 0)
+              }
+              let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+              for win in windows.prefix(18) { print(win["kCGWindowOwnerName"] ?? "-", win["kCGWindowLayer"] ?? "-", win["kCGWindowBounds"] ?? "-") }
+          }
+          print("AX trusted", AXIsProcessTrusted(), "can post keys", CGPreflightPostEventAccess(), "screen capture", CGPreflightScreenCaptureAccess())
+          snapshot("before")
+          let script = NSAppleScript(source: "tell application \"System Events\" to key code 49 using command down")!
+          var error: NSDictionary?
+          script.executeAndReturnError(&error)
+          print("key error", error as Any)
+          Thread.sleep(forTimeInterval: 0.7)
+          snapshot("Spotlight open")
+          NSAppleScript(source: "tell application \"System Events\" to keystroke \"chrom\"")!.executeAndReturnError(&error)
+          Thread.sleep(forTimeInterval: 0.7)
+          snapshot("Spotlight query")
+          SWIFT
+          xcrun swiftc -O "$RUNNER_TEMP/probe.swift" -o "$RUNNER_TEMP/probe"
+          "$RUNNER_TEMP/probe"
+          screencapture -x "$RUNNER_TEMP/spotlight.png"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: spotlight-probe
+          path: ${{ runner.temp }}/spotlight.png
