@@ -8,6 +8,8 @@ blip is a macOS launcher for installed apps. It has one search field and a list 
 2. Unzip it, move `blip.app` to `/Applications`, then open it. It starts without a Dock icon or window.
 3. Press ⌘Space, type part of an app name, then press Return. Use ↑ and ↓ to select another match or Escape to dismiss.
 
+The release is not notarized. If macOS blocks the first launch, go to **System Settings → Privacy & Security**, click **Open Anyway** for blip, and confirm.
+
 If Spotlight or another launcher owns ⌘Space, turn off its shortcut and restart blip. Spotlight's shortcut is under **System Settings → Keyboard → Keyboard Shortcuts → Spotlight**. blip tries ⌥Space if it can't register ⌘Space. Double-click the app again to open the search field without a shortcut. To quit, open the search field and press ⌘Q, or type `Quit blip` and press Return.
 
 When opened from `/Applications` or `~/Applications`, blip registers as a login item. To turn this off, use **System Settings → General → Login Items & Extensions**. For a trial that won't register a login item, open the app from Downloads instead.
