@@ -24,14 +24,13 @@ jobs:
           codesign --verify --strict "$RUNNER_TEMP/blip.app"
           test -d '/Applications/Google Chrome.app'
           test -d /Applications/Firefox.app
-          "$RUNNER_TEMP/blip.app/Contents/MacOS/blip" > "$RUNNER_TEMP/results/blip.log" 2>&1 &
-          echo "BLIP_PID=$!" >> "$GITHUB_ENV"
           echo "RESULT_DIR=$RUNNER_TEMP/results" >> "$GITHUB_ENV"
       - name: Benchmark the real windows
         run: |
           cat > "$RUNNER_TEMP/compare.swift" <<'SWIFT'
           import AppKit
           import ApplicationServices
+          import Carbon.HIToolbox
 
           struct LauncherProbe {
               let name: String
@@ -49,7 +48,6 @@ jobs:
           let clock = { DispatchTime.now().uptimeNanoseconds }
           let pause: (Int) -> Void = { usleep(useconds_t($0 * 1000)) }
           let resultDir = ProcessInfo.processInfo.environment["RESULT_DIR"]!
-          let blipPID = pid_t(ProcessInfo.processInfo.environment["BLIP_PID"]!)!
           func fail(_ reason: String) -> Never {
               FileHandle.standardError.write(Data("FAIL: \(reason)\n".utf8))
               exit(1)
@@ -103,12 +101,27 @@ jobs:
           guard AXIsProcessTrusted(), CGPreflightPostEventAccess() else { fail("Hosted VM does not grant UI automation") }
           let spotlightPID = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.Spotlight").first?.processIdentifier
           guard let spotlightPID else { fail("Spotlight process is not running") }
+          // Temporarily reserve Command-Space so unmodified blip chooses its fallback.
+          // Release it before timing. macOS Spotlight then receives its default shortcut again.
+          _ = NSApplication.shared
+          var reserved: EventHotKeyRef?
+          let status = RegisterEventHotKey(49, UInt32(cmdKey), EventHotKeyID(signature: 0x42454E43, id: 1),
+                                           GetApplicationEventTarget(), UInt32(kEventHotKeyExclusive), &reserved)
+          guard status == noErr, let reserved else { fail("Could not temporarily reserve Command-Space: \(status)") }
+          let blipProcess = Process()
+          blipProcess.executableURL = URL(fileURLWithPath: ProcessInfo.processInfo.environment["RUNNER_TEMP"]! + "/blip.app/Contents/MacOS/blip")
+          let logPath = resultDir + "/blip.log"
+          _ = FileManager.default.createFile(atPath: logPath, contents: nil)
+          blipProcess.standardError = try FileHandle(forWritingTo: URL(fileURLWithPath: logPath))
+          try blipProcess.run()
+          let blipPID = blipProcess.processIdentifier
           var blipLog = ""
           until("blip shortcut registration") {
               blipLog = (try? String(contentsOfFile: resultDir + "/blip.log", encoding: .utf8)) ?? ""
               return blipLog.contains("Blip shortcut:")
           }
           guard blipLog.contains("⌥Space") else { fail("Expected Spotlight to keep Command-Space and blip to register Option-Space. \(blipLog)") }
+          guard UnregisterEventHotKey(reserved) == noErr else { fail("Could not release Command-Space for Spotlight") }
           let spotlight = LauncherProbe(name: "Spotlight", pid: spotlightPID, modifiers: .maskCommand)
           let blip = LauncherProbe(name: "blip", pid: blipPID, modifiers: .maskAlternate)
           AXUIElementSetMessagingTimeout(spotlight.ax, 0.2)
