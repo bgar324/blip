@@ -46,7 +46,8 @@ final class AppIndex {
     init(
         writableRoots: [URL] = [URL(fileURLWithPath: "/Applications", isDirectory: true),
             FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Applications", isDirectory: true)],
-        systemRoots: [URL] = [URL(fileURLWithPath: "/System/Applications", isDirectory: true)],
+        systemRoots: [URL] = [URL(fileURLWithPath: "/System/Applications", isDirectory: true),
+            URL(fileURLWithPath: "/System/Library/CoreServices/Finder.app", isDirectory: true)],
         update: @escaping ([InstalledApp]) -> Void
     ) {
         self.writableRoots = writableRoots
@@ -67,6 +68,26 @@ final class AppIndex {
         var catalog: [InstalledApp] = []
         let ownPath = Bundle.main.bundleURL.standardizedFileURL.path
 
+        func index(_ url: URL, info: URLResourceValues) {
+            let target = url.resolvingSymlinksInPath()
+            if info.isDirectory != true {
+                var directory: ObjCBool = false
+                guard info.isSymbolicLink == true,
+                      fm.fileExists(atPath: target.path, isDirectory: &directory), directory.boolValue else { return }
+            }
+            guard target.path != ownPath, seen.insert(target).inserted else { return }
+            let identity = info.fileResourceIdentifier as? NSObject
+            if let entry = cached[target], entry.identity == identity {
+                catalog.append(entry.app)
+            } else {
+                let display = fm.displayName(atPath: url.path)
+                let name = display.lowercased().hasSuffix(".app") ? String(display.dropLast(4)) : display
+                let app = InstalledApp(url: target, name: name, key: InstalledApp.searchKey(name), icon: Self.icon(at: target))
+                cached[target] = (identity, app)
+                catalog.append(app)
+            }
+        }
+
         func visit(_ folder: URL, watch: Bool) {
             if watch && watchDirectory(folder) {
                 watched.insert(folder)
@@ -80,23 +101,7 @@ final class AppIndex {
             for url in contents {
                 guard let info = try? url.resourceValues(forKeys: keys) else { continue }
                 if url.pathExtension.lowercased() == "app" {
-                    let target = url.resolvingSymlinksInPath()
-                    if info.isDirectory != true {
-                        var directory: ObjCBool = false
-                        guard info.isSymbolicLink == true,
-                              fm.fileExists(atPath: target.path, isDirectory: &directory), directory.boolValue else { continue }
-                    }
-                    guard target.path != ownPath, seen.insert(target).inserted else { continue }
-                    let identity = info.fileResourceIdentifier as? NSObject
-                    if let entry = cached[target], entry.identity == identity {
-                        catalog.append(entry.app)
-                    } else {
-                        let display = fm.displayName(atPath: url.path)
-                        let name = display.lowercased().hasSuffix(".app") ? String(display.dropLast(4)) : display
-                        let app = InstalledApp(url: target, name: name, key: InstalledApp.searchKey(name), icon: Self.icon(at: target))
-                        cached[target] = (identity, app)
-                        catalog.append(app)
-                    }
+                    index(url, info: info)
                 } else if info.isDirectory == true, info.isPackage != true, info.isSymbolicLink != true {
                     visit(url, watch: watch)
                 }
@@ -104,7 +109,13 @@ final class AppIndex {
         }
 
         for root in writableRoots { visit(root, watch: true) }
-        for root in systemRoots { visit(root, watch: false) }
+        for root in systemRoots {
+            if root.pathExtension == "app" {
+                if let info = try? root.resourceValues(forKeys: keys) { index(root, info: info) }
+            } else {
+                visit(root, watch: false)
+            }
+        }
         for url in watches.keys where !watched.contains(url) { watches.removeValue(forKey: url)?.cancel() }
         for url in cached.keys where !seen.contains(url) { cached.removeValue(forKey: url) }
         catalog.sort {

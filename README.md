@@ -20,4 +20,4 @@ When opened from `/Applications` or `~/Applications`, blip registers as a login 
 
 Run `./build.sh` to build a ZIP for this Mac's architecture. Run `./build.sh --verify` for the native UI smoke check, fuzzy-search timing, and screenshots in `dist/`. The app is ad hoc signed for local trials, not notarized.
 
-blip scans `/Applications`, `~/Applications`, and `/System/Applications`, including `Utilities` and other subfolders. It prepares names and small icons off the main thread. Search uses that in-memory index. blip watches writable app folders for changes and doesn't poll or make network requests.
+blip scans `/Applications`, `~/Applications`, and `/System/Applications`, including `Utilities` and other subfolders. It also includes Finder. Search uses names and icons cached in memory. blip watches writable app folders for changes and doesn't poll or make network requests.

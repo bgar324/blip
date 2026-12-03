@@ -148,6 +148,9 @@ func runSmoke() {
         let realIndex = AppIndex { realCatalog = $0 }
         require(spin { realCatalog != nil }, "Could not index installed apps")
         let installed = realCatalog!
+        let finder = installed.first { $0.url.lastPathComponent == "Finder.app" }
+        require(finder?.rank(InstalledApp.searchKey("finder"))?.tier == 0,
+                "Finder should be an exact match in the default catalog")
         let queries = ["a", "gh", "chr", "gtd", "safari", "zzzz"].map(InstalledApp.searchKey)
         var hits = 0
         var elapsed: [Double] = []
