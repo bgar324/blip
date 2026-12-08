@@ -53,7 +53,7 @@ private final class ResultCell: NSTableCellView {
 }
 
 final class Launcher: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
-    private static let searchWidth: CGFloat = 520
+    private static let searchWidth: CGFloat = 208
     private static let searchHeight: CGFloat = 50
     private static let rowHeight: CGFloat = 40
     private static let inset: CGFloat = 7
@@ -65,7 +65,6 @@ final class Launcher: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTableVi
     private let scroll = NSScrollView()
     private let status = NSTextField(labelWithString: "")
     private var catalog: [InstalledApp] = []
-    private var indexed = false
     private var matches: [(index: Int, tier: Int, cost: Int)] = []
 
     override init() {
@@ -93,10 +92,10 @@ final class Launcher: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTableVi
 
         field.font = .systemFont(ofSize: 21)
         field.textColor = .labelColor
-        field.placeholderAttributedString = NSAttributedString(string: "Search applications…", attributes: [
+        field.placeholderAttributedString = NSAttributedString(string: "Search apps...", attributes: [
             .font: NSFont.systemFont(ofSize: 21), .foregroundColor: NSColor(white: 0.61, alpha: 1)
         ])
-        field.setAccessibilityLabel("Search applications")
+        field.setAccessibilityLabel("Search apps")
         field.isBordered = false
         field.drawsBackground = false
         field.focusRingType = .none
@@ -123,22 +122,18 @@ final class Launcher: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTableVi
         table.target = self
         table.doubleAction = #selector(launchSelected)
         scroll.drawsBackground = false
-        scroll.scrollerStyle = .overlay
-        scroll.hasVerticalScroller = true
-        scroll.autohidesScrollers = true
         scroll.documentView = table
         results.addSubview(scroll)
 
-        status.alignment = .left
+        status.alignment = .right
         status.textColor = .secondaryLabelColor
-        status.font = .systemFont(ofSize: 14)
-        results.addSubview(status)
+        status.font = .systemFont(ofSize: 11)
+        content.addSubview(status)
     }
 
     func update(_ apps: [InstalledApp]) {
         let selected = selectedApp?.url
         catalog = apps
-        indexed = true
         if panel.isVisible { filter(selecting: selected) }
     }
 
@@ -193,11 +188,13 @@ final class Launcher: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTableVi
                 if let rank = app.rank(query) { matches.append((index, rank.tier, rank.cost)) }
             }
             matches.sort { ($0.tier, $0.cost, $0.index) < ($1.tier, $1.cost, $1.index) }
+            if matches.count > 3 { matches.removeLast(matches.count - 3) }
         }
         let count = matches.count
         // Resizing can synchronously lay out rows; publish the new count first.
         table.reloadData()
-        layout(showResults: !query.isEmpty, rows: min(count, 7))
+        let feedback = hasQuitCommand ? "↵ Quit" : ""
+        layout(rows: count, feedback: feedback)
         if count > 0 {
             let row = selected.flatMap { url in matches.firstIndex { catalog[$0.index].url == url } } ?? 0
             table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
@@ -205,25 +202,25 @@ final class Launcher: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTableVi
         }
     }
 
-    private func layout(showResults: Bool, rows: Int) {
-        let listHeight = max(1, CGFloat(rows)) * Self.rowHeight + 2 * Self.inset
-        let height = Self.searchHeight + (showResults ? listHeight : 0)
+    private func layout(rows: Int, feedback: String) {
+        let listHeight = CGFloat(rows) * Self.rowHeight + 2 * Self.inset
+        let height = Self.searchHeight + (rows > 0 ? listHeight : 0)
         let frame = panel.frame
         let width = frame.width
         if height != frame.height {
             panel.setFrame(NSRect(x: frame.minX, y: frame.maxY - height, width: width, height: height), display: false)
         }
-        field.frame = NSRect(x: 20, y: (Self.searchHeight - 26) / 2, width: width - 40, height: 26)
-        results.isHidden = !showResults
-        guard showResults else { return }
-        results.frame = NSRect(x: 0, y: Self.searchHeight, width: width, height: listHeight)
-        scroll.frame = results.bounds.insetBy(dx: Self.inset, dy: Self.inset)
-        scroll.isHidden = rows == 0
-        status.isHidden = rows != 0
-        if rows == 0 {
-            status.frame = NSRect(x: 21, y: 18, width: width - 42, height: 18)
-            status.stringValue = hasQuitCommand ? "Press Return to quit blip" :
-                (indexed ? "No matching applications" : "Finding applications…")
+        let feedbackWidth: CGFloat = feedback.isEmpty ? 0 : 64
+        field.frame = NSRect(x: 20, y: (Self.searchHeight - 26) / 2, width: width - 40 - feedbackWidth, height: 26)
+        status.stringValue = feedback
+        status.isHidden = feedback.isEmpty
+        if !feedback.isEmpty {
+            status.frame = NSRect(x: width - 20 - feedbackWidth, y: 18, width: feedbackWidth, height: 14)
+        }
+        results.isHidden = rows == 0
+        if rows > 0 {
+            results.frame = NSRect(x: 0, y: Self.searchHeight, width: width, height: listHeight)
+            scroll.frame = results.bounds.insetBy(dx: Self.inset, dy: Self.inset)
         }
         if height != frame.height { panel.invalidateShadow() }
     }

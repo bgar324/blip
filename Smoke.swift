@@ -98,7 +98,7 @@ func runSmoke() {
         let table = find(NSTableView.self, in: content)!
         require(window.isKeyWindow && window.firstResponder is NSTextView, "Pill did not focus its editor")
         let collapsed = window.frame
-        require(collapsed.height == 50 && collapsed.width <= 520, "Empty launcher should fit the compact pill")
+        require(collapsed.height == 50 && collapsed.width <= 208, "Empty launcher should fit the compact pill")
         try screenshot(window, at: output.appendingPathComponent("Blip-pill.png"))
 
         key("x", code: 7, window: window)
@@ -129,7 +129,8 @@ func runSmoke() {
         require(spin { catalog?.map(\.name) == ["Demo Utility", "Git Helper", "GitHub Desktop"] }, "Nested install or removal did not refresh")
         launcher.show()
         key("x", code: 7, window: window)
-        require(table.numberOfRows == 0, "Unmatched query should not show an app")
+        require(table.numberOfRows == 0 && window.frame == collapsed, "Unmatched query should keep the pill collapsed")
+        try screenshot(window, at: output.appendingPathComponent("Blip-no-match.png"))
         key("\r", code: 36, window: window)
         require(window.isVisible, "Return on an unmatched query must not dismiss")
         key("\u{1b}", code: 53, window: window)
@@ -169,6 +170,9 @@ func runSmoke() {
         key("g", code: 5, window: window)
         key("h", code: 4, window: window)
         if table.numberOfRows > 0 { try screenshot(window, at: output.appendingPathComponent("Blip-results.png")) }
+        key("a", code: 0, window: window, modifiers: .command)
+        key("a", code: 0, window: window)
+        require(table.numberOfRows == 3, "A broad query should show only the top three results")
         key("\u{1b}", code: 53, window: window)
 
         let package = stage.appendingPathComponent("extracted/blip.app")
