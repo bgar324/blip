@@ -27,7 +27,7 @@ private final class FlippedView: NSView {
 
 private final class ResultHighlight: NSTableRowView {
     override func drawSelection(in dirtyRect: NSRect) {
-        NSColor(srgbRed: 0.07, green: 0.29, blue: 0.54, alpha: 1).setFill()
+        NSColor(white: 76.0 / 255.0, alpha: 1).setFill()
         NSBezierPath(roundedRect: bounds.insetBy(dx: 0, dy: 1), xRadius: 13, yRadius: 13).fill()
     }
 }
