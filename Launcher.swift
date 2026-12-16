@@ -57,7 +57,8 @@ private final class ResultCell: NSTableCellView {
 
 final class Launcher: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
     private static let searchWidth: CGFloat = 400
-    private static let searchHeight: CGFloat = 60
+    private static let searchTop: CGFloat = 6
+    private static let searchHeight: CGFloat = searchTop + 40 + 10
     private static let rowHeight: CGFloat = 40
     private static let inset: CGFloat = 7
     private let panel = SearchPanel(contentRect: NSRect(x: 0, y: 0, width: searchWidth, height: searchHeight),
@@ -166,18 +167,18 @@ final class Launcher: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTableVi
     func show() {
         guard !isOpen, let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
         session += 1
-        isOpen = true
         let area = screen.frame
         let left = screen.auxiliaryTopLeftArea?.maxX ?? area.midX - 80
         let right = screen.auxiliaryTopRightArea?.minX ?? area.midX + 80
         notchSize = NSSize(width: right - left, height: screen.safeAreaInsets.top)
         let width = min(Self.searchWidth, area.width - 32)
-        let height = notchSize.height + Self.searchHeight
+        let height = max(notchSize.height + Self.searchHeight, panel.isVisible ? panel.frame.height : 0)
         panel.setFrame(NSRect(x: ((left + right - width) / 2).rounded(), y: area.maxY - height,
                               width: width, height: height), display: false)
         panel.ignoresMouseEvents = false
         field.stringValue = ""
         filter()
+        isOpen = true
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(field)
         animateNotch(opening: true)
@@ -214,7 +215,8 @@ final class Launcher: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTableVi
     private func animateNotch(opening: Bool) {
         let duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.0 : 0.24
         let reversing = silhouette.animation(forKey: "reveal") != nil
-        let target = outline(opening ? panel.frame.size : notchSize)
+        let expanded = NSSize(width: panel.frame.width, height: controls.frame.maxY)
+        let target = outline(opening ? expanded : notchSize)
         let morph = CABasicAnimation(keyPath: "path")
         let current = reversing ? silhouette.presentation()?.path : nil
         morph.fromValue = current ?? outline(opening ? notchSize : panel.frame.size)
@@ -224,7 +226,9 @@ final class Launcher: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTableVi
         morph.duration = duration
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        if !opening {
+        if opening {
+            trimAfterAnimation(to: expanded.height)
+        } else {
             CATransaction.setCompletionBlock { [weak self, session] in
                 guard let self, self.session == session, !self.isOpen else { return }
                 self.panel.orderOut(nil)
@@ -283,16 +287,35 @@ final class Launcher: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTableVi
         }
     }
 
+    private func setPanelHeight(_ height: CGFloat) {
+        let frame = panel.frame
+        if height != frame.height {
+            panel.setFrame(NSRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height), display: false)
+        }
+        silhouette.frame = panel.contentView!.bounds
+    }
+
+    // Shrinking the window before the mask finishes cuts off its rounded bottom.
+    // A new query or a reopen can supersede the pending shrink.
+    private func trimAfterAnimation(to height: CGFloat) {
+        guard height < panel.frame.height else { return }
+        CATransaction.setCompletionBlock { [weak self, session] in
+            guard let self, self.session == session, self.isOpen, self.controls.frame.maxY == height,
+                  self.silhouette.animation(forKey: "reveal") == nil else { return }
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            self.setPanelHeight(height)
+            CATransaction.commit()
+        }
+    }
+
     private func layout(rows: Int, feedback: String) {
         let listHeight = CGFloat(rows) * Self.rowHeight + 2 * Self.inset
         let height = notchSize.height + Self.searchHeight + (rows > 0 ? listHeight : 0)
-        let frame = panel.frame
-        let width = frame.width
-        if height != frame.height {
-            panel.setFrame(NSRect(x: frame.minX, y: frame.maxY - height, width: width, height: height), display: false)
-        }
+        let width = panel.frame.width
+        let changed = height != controls.frame.maxY
         controls.frame = NSRect(x: 18, y: notchSize.height, width: width - 36, height: height - notchSize.height)
-        searchBar.frame = NSRect(x: 0, y: 10, width: controls.bounds.width, height: 40)
+        searchBar.frame = NSRect(x: 0, y: Self.searchTop, width: controls.bounds.width, height: 40)
         let feedbackWidth: CGFloat = feedback.isEmpty ? 0 : 64
         field.frame = NSRect(x: 39, y: 8, width: searchBar.bounds.width - 51 - feedbackWidth, height: 24)
         status.stringValue = feedback
@@ -307,9 +330,11 @@ final class Launcher: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTableVi
         }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        silhouette.frame = panel.contentView!.bounds
-        let target = outline(panel.frame.size)
-        if height != frame.height && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+        let motion = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        setPanelHeight(motion ? max(height, panel.frame.height) : height)
+        let target = outline(NSSize(width: width, height: height))
+        if isOpen && changed && motion {
+            trimAfterAnimation(to: height)
             // A query can arrive before the initial reveal finishes.
             let resize = CABasicAnimation(keyPath: "path")
             resize.fromValue = silhouette.presentation()?.path ?? silhouette.path

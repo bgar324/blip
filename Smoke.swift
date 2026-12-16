@@ -101,7 +101,7 @@ func runSmoke() {
         let screen = window.screen!
         require(collapsed.maxY == screen.frame.maxY && abs(collapsed.midX - screen.frame.midX) <= 1,
                 "Launcher should attach to the top center")
-        require(collapsed.height == screen.safeAreaInsets.top + 60, "Search should clear the camera")
+        require(collapsed.height == screen.safeAreaInsets.top + 56, "Search should clear the camera")
         func settled() -> Bool { content.layer?.mask?.animation(forKey: "reveal") == nil }
         func inMotion() -> Bool {
             guard let mask = content.layer?.mask as? CAShapeLayer,
@@ -131,6 +131,19 @@ func runSmoke() {
         require(selectedName() == "GitHub Desktop", "Down did not select second app")
         key("\u{f700}", code: 126, window: window)
         require(selectedName() == "Ghostty", "Up did not reselect first app")
+        key("x", code: 7, window: window)
+        require(table.numberOfRows == 0, "Expected results to collapse")
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            var sampledShrink = false
+            require(spin {
+                if let mask = content.layer?.mask as? CAShapeLayer,
+                   let edge = mask.presentation()?.path?.boundingBox.maxY, edge > collapsed.height {
+                    require(edge <= window.frame.height + 0.5, "Window clipped the moving bottom corners")
+                    sampledShrink = true
+                }
+                return settled() && window.frame == collapsed
+            } && sampledShrink, "Results did not retract cleanly")
+        }
         key("\u{1b}", code: 53, window: window)
         if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
             require(spin(until: inMotion), "Escape did not retract into the notch")
