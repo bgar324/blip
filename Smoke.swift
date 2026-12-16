@@ -80,7 +80,11 @@ func runSmoke() {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         app.finishLaunching()
-        let launcher = Launcher()
+        let suite = "app.blip.smoke.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let ranking = AppRanking(defaults: defaults)
+        let launcher = Launcher(ranking: ranking)
         var catalog: [InstalledApp]?
         let index = AppIndex(writableRoots: [folder], systemRoots: []) {
             catalog = $0
@@ -91,6 +95,23 @@ func runSmoke() {
         let ghostty = try fixture("Ghostty", in: folder, marker: marker)
         _ = try fixture("GitHub Desktop", in: nested, marker: marker)
         require(spin { catalog?.count == 3 }, "Expected all three apps, including the app in Utilities")
+        require(catalog?.map(\.folder) == [.utilities, .installed, .nested], "Incorrect source folder priority")
+        func candidate(_ name: String, _ folder: AppFolder) -> InstalledApp {
+            InstalledApp(url: stage.appendingPathComponent(name + ".app"), name: name, icon: NSImage(), folder: folder)
+        }
+        let terminal = candidate("Terminal", .utilities)
+        let choices = [terminal, candidate("Terraria", .installed), candidate("Text Terminal", .installed)]
+        require(ranking.results(for: "ter", in: choices).map(\.name) == ["Terraria", "Terminal", "Text Terminal"],
+                "Folder priority must break ties without overriding prefix matches")
+        ranking.record(terminal.url, for: "Ter")
+        ranking.record(terminal.url, for: "ter")
+        let restored = AppRanking(defaults: defaults)
+        require(restored.results(for: "TER", in: choices).first?.name == "Terminal", "Preference did not persist")
+        require(restored.results(for: "te", in: choices).first?.name == "Terraria", "Preference leaked to another query")
+        require(restored.results(for: "ter", in: choices + [candidate("Ter", .utilities)]).first?.name == "Ter",
+                "Learned preference displaced an exact match")
+        let words = [candidate("Inset", .installed), candidate("System Settings", .system)]
+        require(ranking.results(for: "set", in: words).first?.name == "System Settings", "Word prefix lost to substring")
 
         launcher.show()
         let window = app.windows.first { $0.title == "blip" && $0.isVisible }!
@@ -173,6 +194,8 @@ func runSmoke() {
         key("\r", code: 36, window: window)
         require(spin { !window.isVisible }, "Return did not dismiss")
         require(spin { (try? String(contentsOf: marker, encoding: .utf8)) == "GitHub Desktop" }, "Selected app did not execute")
+        require(spin { (defaults.array(forKey: "recentLaunches") as? [[String]])?.first?.first == "gtd" },
+                "Successful launch was not learned")
         print("PASS: notch launcher, fuzzy ranking, arrow selection, Escape, Return launched the selected app, live nested installs and removals")
         withExtendedLifetime(index) {}
 
@@ -183,13 +206,23 @@ func runSmoke() {
         let finder = installed.first { $0.url.lastPathComponent == "Finder.app" }
         require(finder?.rank(InstalledApp.searchKey("finder"))?.tier == 0,
                 "Finder should be an exact match in the default catalog")
-        let queries = ["a", "gh", "chr", "gtd", "safari", "zzzz"].map(InstalledApp.searchKey)
+        require(Set(installed.map { $0.name.lowercased() }).count == installed.count, "Duplicate display names")
+        if fm.fileExists(atPath: "/Applications/Safari.app") {
+            require(installed.contains { $0.url.lastPathComponent == "Safari.app" }, "Missing Safari")
+        }
+        let system = ranking.results(for: "sys", in: installed).map(\.name)
+        if system.contains("System Information") && system.contains("System Settings") {
+            require(system.firstIndex(of: "System Settings")! < system.firstIndex(of: "System Information")!,
+                    "System Settings should outrank System Information")
+        }
+        print("PASS: query learning, word prefixes, folder priority, deduplication; sys: \(system)")
+        let queries = ["a", "gh", "chr", "gtd", "safari", "zzzz"]
         var hits = 0
         var elapsed: [Double] = []
         for i in 0..<180 {
             let query = queries[i % queries.count]
             let start = DispatchTime.now().uptimeNanoseconds
-            for candidate in installed where candidate.rank(query) != nil { hits += 1 }
+            hits += ranking.results(for: query, in: installed).count
             elapsed.append(Double(DispatchTime.now().uptimeNanoseconds - start) / 1_000)
         }
         elapsed.sort()

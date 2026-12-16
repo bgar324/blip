@@ -75,9 +75,11 @@ final class Launcher: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTableVi
     private let scroll = NSScrollView()
     private let status = NSTextField(labelWithString: "")
     private var catalog: [InstalledApp] = []
-    private var matches: [(index: Int, tier: Int, cost: Int)] = []
+    private var matches: [InstalledApp] = []
+    private let ranking: AppRanking
 
-    override init() {
+    init(ranking: AppRanking = AppRanking()) {
+        self.ranking = ranking
         super.init()
         panel.delegate = self
         panel.title = "blip"
@@ -249,14 +251,19 @@ final class Launcher: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTableVi
 
     private var selectedApp: InstalledApp? {
         let row = table.selectedRow
-        return matches.indices.contains(row) ? catalog[matches[row].index] : nil
+        return matches.indices.contains(row) ? matches[row] : nil
     }
 
     @objc private func launchSelected() {
         guard isOpen, let app = selectedApp else { return }
+        let query = field.stringValue
         dismiss()
-        NSWorkspace.shared.openApplication(at: app.url, configuration: .init()) { _, error in
-            if let error { NSLog("Blip could not open %@: %@", app.url.path, error.localizedDescription) }
+        NSWorkspace.shared.openApplication(at: app.url, configuration: .init()) { [ranking] running, error in
+            if let error {
+                NSLog("Blip could not open %@: %@", app.url.path, error.localizedDescription)
+            } else if running != nil {
+                DispatchQueue.main.async { ranking.record(app.url, for: query) }
+            }
         }
     }
 
@@ -266,22 +273,14 @@ final class Launcher: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTableVi
     }
 
     private func filter(selecting selected: URL? = nil) {
-        let query = InstalledApp.searchKey(field.stringValue)
-        matches.removeAll(keepingCapacity: true)
-        if !query.isEmpty && !hasQuitCommand {
-            for (index, app) in catalog.enumerated() {
-                if let rank = app.rank(query) { matches.append((index, rank.tier, rank.cost)) }
-            }
-            matches.sort { ($0.tier, $0.cost, $0.index) < ($1.tier, $1.cost, $1.index) }
-            if matches.count > 3 { matches.removeLast(matches.count - 3) }
-        }
+        matches = hasQuitCommand ? [] : ranking.results(for: field.stringValue, in: catalog)
         let count = matches.count
         // Resizing can synchronously lay out rows; publish the new count first.
         table.reloadData()
         let feedback = hasQuitCommand ? "↵ Quit" : ""
         layout(rows: count, feedback: feedback)
         if count > 0 {
-            let row = selected.flatMap { url in matches.firstIndex { catalog[$0.index].url == url } } ?? 0
+            let row = selected.flatMap { url in matches.firstIndex { $0.url == url } } ?? 0
             table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
             table.scrollRowToVisible(row)
         }
@@ -380,7 +379,7 @@ final class Launcher: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTableVi
         let id = NSUserInterfaceItemIdentifier("result")
         let cell = tableView.makeView(withIdentifier: id, owner: nil) as? ResultCell ?? ResultCell(frame: .zero)
         cell.identifier = id
-        let app = catalog[matches[row].index]
+        let app = matches[row]
         cell.imageView?.image = app.icon
         cell.textField?.stringValue = app.name
         return cell

@@ -16,8 +16,14 @@ If Spotlight or another launcher owns ⌘Space, turn off its shortcut and restar
 
 When opened from `/Applications` or `~/Applications`, blip registers as a login item. To turn this off, use **System Settings → General → Login Items & Extensions**. For a trial that won't register a login item, open the app from Downloads instead.
 
+## Ranking
+
+Exact names beat name prefixes, then word prefixes, substrings, and fuzzy matches. Within a match tier, blip favors apps you've opened with that same query. For equally strong matches, installed apps come before system apps, then nested apps, then Utilities. Shorter names win remaining ties, followed by alphabetical order.
+
+blip stores the normalized query and app path for the last 256 successful launches locally in macOS preferences. Only the last eight choices for the current query affect ranking. To reset learning, quit blip and run `defaults delete app.blip.launcher recentLaunches`.
+
 ## Build and check
 
 Run `./build.sh` to build a ZIP for this Mac's architecture. Run `./build.sh --verify` for the native UI smoke check, fuzzy-search timing, and screenshots in `dist/`. The app is ad hoc signed for local trials, not notarized.
 
-blip scans `/Applications`, `~/Applications`, and `/System/Applications`, including `Utilities` and other subfolders. It also includes Finder. Search uses names and icons cached in memory. blip watches writable app folders for changes and doesn't poll or make network requests.
+blip scans `/Applications`, `~/Applications`, and `/System/Applications`, including `Utilities` and other subfolders. It also includes Finder and Safari, and shows one result per display name. Search uses names and icons cached in memory. blip watches writable app folders for changes and doesn't poll or make network requests.
