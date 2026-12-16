@@ -96,10 +96,23 @@ func runSmoke() {
         let window = app.windows.first { $0.title == "blip" && $0.isVisible }!
         let content = window.contentView!
         let table = find(NSTableView.self, in: content)!
-        require(window.isKeyWindow && window.firstResponder is NSTextView, "Pill did not focus its editor")
+        require(window.isKeyWindow && window.firstResponder is NSTextView, "Search did not focus its editor immediately")
         let collapsed = window.frame
-        require(collapsed.height == 50 && collapsed.width <= 208, "Empty launcher should fit the compact pill")
-        try screenshot(window, at: output.appendingPathComponent("Blip-pill.png"))
+        let screen = window.screen!
+        require(collapsed.maxY == screen.frame.maxY && abs(collapsed.midX - screen.frame.midX) <= 1,
+                "Launcher should attach to the top center")
+        require(collapsed.height == screen.safeAreaInsets.top + 60, "Search should clear the camera")
+        func settled() -> Bool { content.layer?.mask?.animation(forKey: "reveal") == nil }
+        func inMotion() -> Bool {
+            guard let mask = content.layer?.mask as? CAShapeLayer,
+                  let height = mask.presentation()?.path?.boundingBox.height else { return false }
+            return height > screen.safeAreaInsets.top && height < collapsed.height
+        }
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            require(spin(until: inMotion), "Notch did not expand")
+        }
+        require(spin(until: settled), "Notch did not finish opening")
+        try screenshot(window, at: output.appendingPathComponent("Blip-notch.png"))
 
         key("x", code: 7, window: window)
         key("a", code: 0, window: window, modifiers: .command)
@@ -112,24 +125,29 @@ func runSmoke() {
             (table.view(atColumn: 0, row: table.selectedRow, makeIfNecessary: true) as? NSTableCellView)?.textField?.stringValue
         }
         require(selectedName() == "Ghostty", "Prefix should outrank fuzzy match")
+        require(spin(until: settled), "Results did not expand")
         try screenshot(window, at: output.appendingPathComponent("Blip-results.png"))
         key("\u{f701}", code: 125, window: window)
         require(selectedName() == "GitHub Desktop", "Down did not select second app")
         key("\u{f700}", code: 126, window: window)
         require(selectedName() == "Ghostty", "Up did not reselect first app")
         key("\u{1b}", code: 53, window: window)
-        require(!window.isVisible, "Escape did not dismiss")
+        if !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            require(spin(until: inMotion), "Escape did not retract into the notch")
+        }
+        require(spin { !window.isVisible }, "Escape did not dismiss")
         launcher.toggle()
-        require(window.isVisible && window.frame.height == collapsed.height, "Reopen did not reset to just the pill")
+        require(window.isVisible && window.frame.height == collapsed.height, "Reopen did not reset to just search")
         launcher.toggle()
-        require(!window.isVisible, "Second toggle did not dismiss")
+        require(spin { !window.isVisible }, "Second toggle did not dismiss")
 
         _ = try fixture("Git Helper", in: nested, marker: marker)
         try fm.removeItem(at: ghostty)
         require(spin { catalog?.map(\.name) == ["Demo Utility", "Git Helper", "GitHub Desktop"] }, "Nested install or removal did not refresh")
         launcher.show()
         key("x", code: 7, window: window)
-        require(table.numberOfRows == 0 && window.frame == collapsed, "Unmatched query should keep the pill collapsed")
+        require(table.numberOfRows == 0 && window.frame == collapsed, "Unmatched query should keep results collapsed")
+        require(spin(until: settled), "Typing interrupted opening")
         try screenshot(window, at: output.appendingPathComponent("Blip-no-match.png"))
         key("\r", code: 36, window: window)
         require(window.isVisible, "Return on an unmatched query must not dismiss")
@@ -140,9 +158,9 @@ func runSmoke() {
         }
         require(table.numberOfRows == 1 && selectedName() == "GitHub Desktop", "Noncontiguous fuzzy query must find GitHub Desktop")
         key("\r", code: 36, window: window)
-        require(!window.isVisible, "Return did not dismiss")
+        require(spin { !window.isVisible }, "Return did not dismiss")
         require(spin { (try? String(contentsOf: marker, encoding: .utf8)) == "GitHub Desktop" }, "Selected app did not execute")
-        print("PASS: native pill, fuzzy ranking, arrow selection, Escape, Return launched the selected app, live nested installs and removals")
+        print("PASS: notch launcher, fuzzy ranking, arrow selection, Escape, Return launched the selected app, live nested installs and removals")
         withExtendedLifetime(index) {}
 
         var realCatalog: [InstalledApp]?
@@ -169,12 +187,14 @@ func runSmoke() {
         launcher.show()
         key("g", code: 5, window: window)
         key("h", code: 4, window: window)
+        require(spin(until: settled), "Results did not settle")
         if table.numberOfRows > 0 { try screenshot(window, at: output.appendingPathComponent("Blip-results.png")) }
         key("a", code: 0, window: window, modifiers: .command)
         key("a", code: 0, window: window)
         require(table.numberOfRows == 3, "A broad query should show only the top three results")
         key("\u{1b}", code: 53, window: window)
 
+        require(spin { !window.isVisible }, "Results did not retract")
         let package = stage.appendingPathComponent("extracted/blip.app")
         let bundleID = Bundle(url: package)!.bundleIdentifier!
         let alreadyRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty

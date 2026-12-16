@@ -3,6 +3,9 @@ import AppKit
 private final class SearchPanel: NSPanel {
     override var canBecomeKey: Bool { true }
 
+    // The top edge is deliberately inside the menu bar, behind the camera.
+    override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         if event.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command {
             if event.charactersIgnoringModifiers == "q" {
@@ -53,12 +56,18 @@ private final class ResultCell: NSTableCellView {
 }
 
 final class Launcher: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTableViewDataSource, NSTableViewDelegate {
-    private static let searchWidth: CGFloat = 208
-    private static let searchHeight: CGFloat = 50
+    private static let searchWidth: CGFloat = 400
+    private static let searchHeight: CGFloat = 60
     private static let rowHeight: CGFloat = 40
     private static let inset: CGFloat = 7
     private let panel = SearchPanel(contentRect: NSRect(x: 0, y: 0, width: searchWidth, height: searchHeight),
                                     styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+    private let silhouette = CAShapeLayer()
+    private let controls = FlippedView()
+    private let searchBar = FlippedView()
+    private var notchSize = NSSize.zero
+    private var isOpen = false
+    private var session = 0
     private let results = FlippedView()
     private let field = NSTextField()
     private let table = NSTableView()
@@ -75,25 +84,35 @@ final class Launcher: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTableVi
         panel.animationBehavior = .none
         panel.isOpaque = false
         panel.backgroundColor = .clear
-        panel.level = .floating
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.statusBar.rawValue + 1)
+        panel.hasShadow = false
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
         panel.hidesOnDeactivate = false
         let content = FlippedView(frame: panel.contentView!.bounds)
         panel.contentView = content
 
         content.wantsLayer = true
-        content.layer?.cornerRadius = Self.searchHeight / 2
-        content.layer?.masksToBounds = true
-        content.layer?.backgroundColor = NSColor(srgbRed: 0.115, green: 0.116, blue: 0.123, alpha: 1).cgColor
-        content.layer?.borderWidth = 1
-        content.layer?.borderColor = NSColor(white: 1, alpha: 0.08).cgColor
-        content.addSubview(results)
+        content.layer?.backgroundColor = NSColor.black.cgColor
+        content.layer?.mask = silhouette
+        controls.wantsLayer = true
+        content.addSubview(controls)
+        controls.addSubview(results)
+        searchBar.wantsLayer = true
+        searchBar.layer?.backgroundColor = NSColor(white: 0.12, alpha: 1).cgColor
+        searchBar.layer?.cornerRadius = 14
+        searchBar.layer?.cornerCurve = .continuous
+        controls.addSubview(searchBar)
+        let magnifier = NSImageView(frame: NSRect(x: 13, y: 11, width: 18, height: 18))
+        magnifier.image = NSImage(systemSymbolName: "magnifyingglass", accessibilityDescription: nil)
+        magnifier.imageScaling = .scaleProportionallyUpOrDown
+        magnifier.contentTintColor = .secondaryLabelColor
+        searchBar.addSubview(magnifier)
         results.isHidden = true
 
-        field.font = .systemFont(ofSize: 21)
+        field.font = .systemFont(ofSize: 18)
         field.textColor = .labelColor
-        field.placeholderAttributedString = NSAttributedString(string: "Search apps...", attributes: [
-            .font: NSFont.systemFont(ofSize: 21), .foregroundColor: NSColor(white: 0.61, alpha: 1)
+        field.placeholderAttributedString = NSAttributedString(string: "Search apps…", attributes: [
+            .font: NSFont.systemFont(ofSize: 18), .foregroundColor: NSColor(white: 0.61, alpha: 1)
         ])
         field.setAccessibilityLabel("Search apps")
         field.isBordered = false
@@ -102,7 +121,7 @@ final class Launcher: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTableVi
         field.usesSingleLineMode = true
         field.cell?.sendsActionOnEndEditing = false
         field.delegate = self
-        content.addSubview(field)
+        searchBar.addSubview(field)
         panel.initialFirstResponder = field
 
         let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("app"))
@@ -128,38 +147,100 @@ final class Launcher: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTableVi
         status.alignment = .right
         status.textColor = .secondaryLabelColor
         status.font = .systemFont(ofSize: 11)
-        content.addSubview(status)
+        searchBar.addSubview(status)
     }
 
     func update(_ apps: [InstalledApp]) {
         let selected = selectedApp?.url
         catalog = apps
-        if panel.isVisible { filter(selecting: selected) }
+        if isOpen {
+            filter(selecting: selected)
+        } else if !matches.isEmpty {
+            matches.removeAll(keepingCapacity: true)
+            table.reloadData()
+        }
     }
 
-    func toggle() { panel.isVisible ? dismiss() : show() }
+    func toggle() { isOpen ? dismiss() : show() }
 
     func show() {
-        guard !panel.isVisible else { return }
-        // Keep the pill anchored while results grow downward on the cursor's display.
-        let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
-        if let area = screen?.visibleFrame {
-            let width = min(Self.searchWidth, area.width - 32)
-            panel.setFrame(NSRect(x: (area.midX - width / 2).rounded(), y: (area.maxY - area.height * 0.22 - Self.searchHeight).rounded(),
-                                  width: width, height: Self.searchHeight), display: false)
-        }
+        guard !isOpen, let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main else { return }
+        session += 1
+        isOpen = true
+        let area = screen.frame
+        let left = screen.auxiliaryTopLeftArea?.maxX ?? area.midX - 80
+        let right = screen.auxiliaryTopRightArea?.minX ?? area.midX + 80
+        notchSize = NSSize(width: right - left, height: screen.safeAreaInsets.top)
+        let width = min(Self.searchWidth, area.width - 32)
+        let height = notchSize.height + Self.searchHeight
+        panel.setFrame(NSRect(x: ((left + right - width) / 2).rounded(), y: area.maxY - height,
+                              width: width, height: height), display: false)
+        panel.ignoresMouseEvents = false
         field.stringValue = ""
         filter()
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(field)
+        animateNotch(opening: true)
     }
 
     private func dismiss() {
-        panel.orderOut(nil)
-        if !matches.isEmpty {
-            matches.removeAll(keepingCapacity: true)
-            table.reloadData()
+        guard isOpen else { return }
+        isOpen = false
+        panel.ignoresMouseEvents = true
+        animateNotch(opening: false)
+    }
+
+    // Keep identical path segments at both sizes so Core Animation can morph the
+    // shoulders and lower corners without scaling the text or the field editor.
+    private func outline(_ size: NSSize) -> CGPath {
+        let x = (panel.frame.width - size.width) / 2
+        let end = panel.frame.width - x
+        let h = size.height
+        let lip = min(8, h / 3)
+        let r = min(22, h / 2)
+        let path = CGMutablePath()
+        path.move(to: CGPoint(x: x, y: 0))
+        path.addQuadCurve(to: CGPoint(x: x + lip, y: lip), control: CGPoint(x: x + lip, y: 0))
+        path.addLine(to: CGPoint(x: x + lip, y: h - r))
+        path.addQuadCurve(to: CGPoint(x: x + lip + r, y: h), control: CGPoint(x: x + lip, y: h))
+        path.addLine(to: CGPoint(x: end - lip - r, y: h))
+        path.addQuadCurve(to: CGPoint(x: end - lip, y: h - r), control: CGPoint(x: end - lip, y: h))
+        path.addLine(to: CGPoint(x: end - lip, y: lip))
+        path.addQuadCurve(to: CGPoint(x: end, y: 0), control: CGPoint(x: end - lip, y: 0))
+        path.closeSubpath()
+        return path
+    }
+
+    private func animateNotch(opening: Bool) {
+        let duration = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion ? 0.0 : 0.24
+        let reversing = silhouette.animation(forKey: "reveal") != nil
+        let target = outline(opening ? panel.frame.size : notchSize)
+        let morph = CABasicAnimation(keyPath: "path")
+        let current = reversing ? silhouette.presentation()?.path : nil
+        morph.fromValue = current ?? outline(opening ? notchSize : panel.frame.size)
+        morph.toValue = target
+        morph.timingFunction = opening ? CAMediaTimingFunction(controlPoints: 0.2, 0.8, 0.25, 1)
+                                      : CAMediaTimingFunction(controlPoints: 0.75, 0, 0.8, 0.2)
+        morph.duration = duration
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        if !opening {
+            CATransaction.setCompletionBlock { [weak self, session] in
+                guard let self, self.session == session, !self.isOpen else { return }
+                self.panel.orderOut(nil)
+                self.matches.removeAll(keepingCapacity: true)
+                self.table.reloadData()
+            }
         }
+        silhouette.path = target
+        silhouette.add(morph, forKey: "reveal")
+        let fade = CABasicAnimation(keyPath: "opacity")
+        let opacity = reversing ? controls.layer?.presentation()?.opacity : nil
+        fade.fromValue = opacity ?? (opening ? 0 : 1)
+        fade.duration = duration * 0.7
+        controls.layer?.opacity = opening ? 1 : 0
+        controls.layer?.add(fade, forKey: "fade")
+        CATransaction.commit()
     }
 
     private var selectedApp: InstalledApp? {
@@ -168,7 +249,7 @@ final class Launcher: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTableVi
     }
 
     @objc private func launchSelected() {
-        guard let app = selectedApp else { return }
+        guard isOpen, let app = selectedApp else { return }
         dismiss()
         NSWorkspace.shared.openApplication(at: app.url, configuration: .init()) { _, error in
             if let error { NSLog("Blip could not open %@: %@", app.url.path, error.localizedDescription) }
@@ -204,31 +285,48 @@ final class Launcher: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTableVi
 
     private func layout(rows: Int, feedback: String) {
         let listHeight = CGFloat(rows) * Self.rowHeight + 2 * Self.inset
-        let height = Self.searchHeight + (rows > 0 ? listHeight : 0)
+        let height = notchSize.height + Self.searchHeight + (rows > 0 ? listHeight : 0)
         let frame = panel.frame
         let width = frame.width
         if height != frame.height {
             panel.setFrame(NSRect(x: frame.minX, y: frame.maxY - height, width: width, height: height), display: false)
         }
+        controls.frame = NSRect(x: 18, y: notchSize.height, width: width - 36, height: height - notchSize.height)
+        searchBar.frame = NSRect(x: 0, y: 10, width: controls.bounds.width, height: 40)
         let feedbackWidth: CGFloat = feedback.isEmpty ? 0 : 64
-        field.frame = NSRect(x: 20, y: (Self.searchHeight - 26) / 2, width: width - 40 - feedbackWidth, height: 26)
+        field.frame = NSRect(x: 39, y: 8, width: searchBar.bounds.width - 51 - feedbackWidth, height: 24)
         status.stringValue = feedback
         status.isHidden = feedback.isEmpty
         if !feedback.isEmpty {
-            status.frame = NSRect(x: width - 20 - feedbackWidth, y: 18, width: feedbackWidth, height: 14)
+            status.frame = NSRect(x: searchBar.bounds.width - 12 - feedbackWidth, y: 13, width: feedbackWidth, height: 14)
         }
         results.isHidden = rows == 0
         if rows > 0 {
-            results.frame = NSRect(x: 0, y: Self.searchHeight, width: width, height: listHeight)
-            scroll.frame = results.bounds.insetBy(dx: Self.inset, dy: Self.inset)
+            results.frame = NSRect(x: 0, y: Self.searchHeight, width: controls.bounds.width, height: listHeight)
+            scroll.frame = NSRect(x: 0, y: 0, width: results.bounds.width, height: CGFloat(rows) * Self.rowHeight)
         }
-        if height != frame.height { panel.invalidateShadow() }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        silhouette.frame = panel.contentView!.bounds
+        let target = outline(panel.frame.size)
+        if height != frame.height && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion {
+            // A query can arrive before the initial reveal finishes.
+            let resize = CABasicAnimation(keyPath: "path")
+            resize.fromValue = silhouette.presentation()?.path ?? silhouette.path
+            resize.toValue = target
+            resize.duration = 0.15
+            resize.timingFunction = CAMediaTimingFunction(name: .easeOut)
+            silhouette.add(resize, forKey: "reveal")
+        }
+        silhouette.path = target
+        CATransaction.commit()
     }
 
     func windowDidResignKey(_ notification: Notification) { dismiss() }
-    func controlTextDidChange(_ notification: Notification) { filter() }
+    func controlTextDidChange(_ notification: Notification) { if isOpen { filter() } }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy command: Selector) -> Bool {
+        guard isOpen else { return true }
         if textView.hasMarkedText() { return false }
         switch command {
         case #selector(NSResponder.cancelOperation(_:)): dismiss()

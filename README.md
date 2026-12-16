@@ -2,7 +2,7 @@
 
 <img src="blip.png" alt="blip app icon" width="128" height="128">
 
-blip is a macOS launcher for installed apps. It has one search field and a list of matches.
+blip is a macOS launcher for installed apps. Search expands from the notch on the display under your pointer, or from the top center on displays without a notch. You can start typing immediately. Up to three matches appear below the search field.
 
 ## Try it
 
