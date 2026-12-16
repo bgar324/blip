@@ -25,9 +25,11 @@ private final class FlippedView: NSView {
     override var isFlipped: Bool { true }
 }
 
+private let selectionGray = NSColor(white: 76.0 / 255.0, alpha: 1)
+
 private final class ResultHighlight: NSTableRowView {
     override func drawSelection(in dirtyRect: NSRect) {
-        NSColor(white: 76.0 / 255.0, alpha: 1).setFill()
+        selectionGray.setFill()
         NSBezierPath(roundedRect: bounds.insetBy(dx: 0, dy: 1), xRadius: 13, yRadius: 13).fill()
     }
 }
@@ -183,6 +185,10 @@ final class Launcher: NSObject, NSWindowDelegate, NSTextFieldDelegate, NSTableVi
         isOpen = true
         panel.makeKeyAndOrderFront(nil)
         panel.makeFirstResponder(field)
+        if let editor = field.currentEditor() as? NSTextView {
+            editor.insertionPointColor = selectionGray
+            editor.selectedTextAttributes[.backgroundColor] = selectionGray
+        }
         animateNotch(opening: true)
     }
 
